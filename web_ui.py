@@ -252,13 +252,18 @@ def migrate_triggered_at_column():
         logger.error(f"triggered_at migration: {e}")
 
 def migrate_updated_at_column():
-    """Add watchlist.updated_at and keep it current on every change.
+    """Add watchlist.updated_at and keep it current on every MANUAL change.
 
-    The dashboard's 'Updated' column must show the last time an alert was
-    touched — price, condition, notes, activate/deactivate, trigger. Rather than
-    adding CURRENT_TIMESTAMP to nine UPDATE statements (and missing any future
-    one), two triggers maintain it. SQLite has recursive_triggers off by
-    default, so the trigger's own UPDATE does not re-fire it.
+    'Updated' means the last time a human changed the alert — price, condition,
+    notes, activate/deactivate, or reactivating a fired alert. The automatic
+    trigger (is_triggered 0 -> 1) deliberately does NOT move it, because the
+    Triggered column already records that; otherwise the two columns repeat each
+    other on every row whose last event was a trigger.
+
+    A trigger maintains this rather than CURRENT_TIMESTAMP sprinkled through the
+    manual routes, so a future route cannot forget it. SQLite has
+    recursive_triggers off by default, so the trigger's own UPDATE does not
+    re-fire it.
     """
     try:
         c = sqlite3.connect(config.DB_FILE)
@@ -281,9 +286,20 @@ def migrate_updated_at_column():
                  WHERE id = NEW.id;
             END;
 
-            CREATE TRIGGER IF NOT EXISTS trg_watchlist_updated
+            -- Dropped and recreated so the WHEN clause below takes effect on
+            -- databases that already have the earlier blanket version.
+            DROP TRIGGER IF EXISTS trg_watchlist_updated;
+
+            CREATE TRIGGER trg_watchlist_updated
             AFTER UPDATE ON watchlist
             FOR EACH ROW
+            WHEN (
+                   NEW.trigger_price IS NOT OLD.trigger_price
+                OR NEW.condition     IS NOT OLD.condition
+                OR NEW.notes         IS NOT OLD.notes
+                OR NEW.is_active     IS NOT OLD.is_active
+                OR (NEW.is_triggered IS NOT OLD.is_triggered AND NEW.is_triggered = 0)
+            )
             BEGIN
                 UPDATE watchlist SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
             END;
